@@ -1,0 +1,2 @@
+v1.2.1:
+- Smooth, synchronized transition when opening and closing the To-Do page from the Home button (animated header cross-fade/slide, floating bottom pill scale/slide/fade, and cohesive To-Do overlay sheet entrance and exit)

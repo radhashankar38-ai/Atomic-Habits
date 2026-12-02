@@ -471,125 +471,138 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                 ),
 
                 // Fixed Top Header Navigation
-                if (!_isModalOverlayOpen && !_isTodoOpen)
+                if (!_isModalOverlayOpen)
                   Positioned(
                     top: 0,
                     left: 0,
                     right: 0,
-                    child: AnimatedContainer(
-                      duration: AppMotion.fast,
-                      curve: AppMotion.smoothOut,
-                      decoration: BoxDecoration(
-                        gradient: _showNav
-                            ? LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  Colors.black.withValues(alpha: 0.90),
-                                  Colors.black.withValues(alpha: 0.65),
-                                  Colors.transparent,
-                                ],
-                              )
-                            : null,
-                      ),
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          24,
-                          topPad + 16,
-                          24,
-                          16,
+                    child: IgnorePointer(
+                      ignoring: !(_showNav && !_isTodoOpen),
+                      child: AnimatedContainer(
+                        duration: AppMotion.fast,
+                        curve: AppMotion.smoothOut,
+                        decoration: BoxDecoration(
+                          gradient: (_showNav && !_isTodoOpen)
+                              ? LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    Colors.black.withValues(alpha: 0.90),
+                                    Colors.black.withValues(alpha: 0.65),
+                                    Colors.transparent,
+                                  ],
+                                )
+                              : null,
                         ),
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 672),
-                            child: SizedBox(
-                              height: 44,
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: AnimatedOpacity(
-                                      duration: AppMotion.fast,
-                                      curve: AppMotion.smoothOut,
-                                      opacity: _showNav ? 1 : 0,
-                                      child: AnimatedSlide(
-                                        duration: AppMotion.medium,
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            24,
+                            topPad + 16,
+                            24,
+                            16,
+                          ),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 672),
+                              child: SizedBox(
+                                height: 44,
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: AnimatedOpacity(
+                                        duration: AppMotion.fast,
                                         curve: AppMotion.smoothOut,
-                                        offset: _showNav
-                                            ? Offset.zero
-                                            : const Offset(-0.08, 0),
-                                        child: const Align(
-                                          alignment: Alignment.centerLeft,
-                                          child: FittedBox(
-                                            fit: BoxFit.scaleDown,
-                                            child: Text(
-                                              'Atomic Habits',
-                                              maxLines: 1,
-                                              style: TextStyle(
-                                                fontSize: 30,
-                                                fontWeight: FontWeight.w700,
-                                                color: Colors.white,
-                                                letterSpacing: -0.5,
+                                        opacity:
+                                            (_showNav && !_isTodoOpen) ? 1 : 0,
+                                        child: AnimatedSlide(
+                                          duration: AppMotion.medium,
+                                          curve: AppMotion.smoothOut,
+                                          offset: (_showNav && !_isTodoOpen)
+                                              ? Offset.zero
+                                              : const Offset(-0.08, 0),
+                                          child: const Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: FittedBox(
+                                              fit: BoxFit.scaleDown,
+                                              child: Text(
+                                                'Atomic Habits',
+                                                maxLines: 1,
+                                                style: TextStyle(
+                                                  fontSize: 30,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Colors.white,
+                                                  letterSpacing: -0.5,
+                                                ),
                                               ),
                                             ),
                                           ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  BounceTap(
-                                    scaleDown: 0.9,
-                                    onTap: () => _openAddEditHabit(),
-                                    child: GlassPanel(
-                                      enableBlur: true,
-                                      blurSigma: 12,
-                                      borderRadius: 999,
-                                      padding: EdgeInsets.zero,
-                                      child: const SizedBox(
-                                        width: 44,
-                                        height: 44,
-                                        child: Icon(
-                                          LucideIcons.plus,
-                                          size: 22,
-                                          color: AppColors.blue,
+                                    const SizedBox(width: 12),
+                                    AnimatedOpacity(
+                                      duration: AppMotion.fast,
+                                      curve: AppMotion.smoothOut,
+                                      opacity: !_isTodoOpen ? 1 : 0,
+                                      child: BounceTap(
+                                        scaleDown: 0.9,
+                                        onTap: () => _openAddEditHabit(),
+                                        child: GlassPanel(
+                                          enableBlur: true,
+                                          blurSigma: 12,
+                                          borderRadius: 999,
+                                          padding: EdgeInsets.zero,
+                                          child: const SizedBox(
+                                            width: 44,
+                                            height: 44,
+                                            child: Icon(
+                                              LucideIcons.plus,
+                                              size: 22,
+                                              color: AppColors.blue,
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                  AnimatedSize(
-                                    duration: AppMotion.medium,
-                                    curve: AppMotion.smoothOut,
-                                    alignment: Alignment.centerRight,
-                                    child: _showNav
-                                        ? Padding(
-                                            padding:
-                                                const EdgeInsets.only(left: 8),
-                                            child: AnimatedOpacity(
-                                              duration: AppMotion.fast,
-                                              opacity: _showNav ? 1 : 0,
-                                              child: BounceTap(
-                                                scaleDown: 0.9,
-                                                onTap: _openSettings,
-                                                child: GlassPanel(
-                                                  enableBlur: true,
-                                                  blurSigma: 12,
-                                                  borderRadius: 999,
-                                                  child: const SizedBox(
-                                                    width: 44,
-                                                    height: 44,
-                                                    child: Icon(
-                                                      LucideIcons.settings,
-                                                      size: 22,
-                                                      color: AppColors.zinc400,
+                                    AnimatedSize(
+                                      duration: AppMotion.medium,
+                                      curve: AppMotion.smoothOut,
+                                      alignment: Alignment.centerRight,
+                                      child: (_showNav && !_isTodoOpen)
+                                          ? Padding(
+                                              padding: const EdgeInsets.only(
+                                                  left: 8),
+                                              child: AnimatedOpacity(
+                                                duration: AppMotion.fast,
+                                                opacity:
+                                                    (_showNav && !_isTodoOpen)
+                                                        ? 1
+                                                        : 0,
+                                                child: BounceTap(
+                                                  scaleDown: 0.9,
+                                                  onTap: _openSettings,
+                                                  child: GlassPanel(
+                                                    enableBlur: true,
+                                                    blurSigma: 12,
+                                                    borderRadius: 999,
+                                                    child: const SizedBox(
+                                                      width: 44,
+                                                      height: 44,
+                                                      child: Icon(
+                                                        LucideIcons.settings,
+                                                        size: 22,
+                                                        color:
+                                                            AppColors.zinc400,
+                                                      ),
                                                     ),
                                                   ),
                                                 ),
                                               ),
-                                            ),
-                                          )
-                                        : const SizedBox.shrink(),
-                                  ),
-                                ],
+                                            )
+                                          : const SizedBox.shrink(),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -599,7 +612,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                   ),
 
                 // Floating Bottom Navigation Pill
-                if (!_isModalOverlayOpen && !_isTodoOpen)
+                if (!_isModalOverlayOpen)
                   Positioned(
                     bottom: math.max(bottomPad + 12, 24),
                     left: 16,
@@ -607,17 +620,25 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 520),
-                        child: AnimatedSlide(
-                          duration: AppMotion.medium,
-                          curve: AppMotion.smoothOut,
-                          offset:
-                              _showNav ? Offset.zero : const Offset(0, 1.8),
-                          child: AnimatedOpacity(
-                            duration: AppMotion.fast,
-                            opacity: _showNav ? 1 : 0,
-                            child: IgnorePointer(
-                              ignoring: !_showNav,
-                              child: GestureDetector(
+                        child: IgnorePointer(
+                          ignoring: !(_showNav && !_isTodoOpen),
+                          child: AnimatedSlide(
+                            duration: AppMotion.sheet,
+                            curve: AppMotion.smoothOut,
+                            offset: (_showNav && !_isTodoOpen)
+                                ? Offset.zero
+                                : (_isTodoOpen
+                                    ? const Offset(0, 0.25)
+                                    : const Offset(0, 1.8)),
+                            child: AnimatedScale(
+                              duration: AppMotion.sheet,
+                              curve: AppMotion.smoothOut,
+                              scale: _isTodoOpen ? 0.88 : 1.0,
+                              child: AnimatedOpacity(
+                                duration: AppMotion.medium,
+                                curve: AppMotion.smoothInOut,
+                                opacity: (_showNav && !_isTodoOpen) ? 1 : 0,
+                                child: GestureDetector(
                                 onHorizontalDragEnd: (details) {
                                   final v = details.primaryVelocity ?? 0;
                                   const tabs = AppTab.values;
@@ -723,23 +744,29 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
+                ),
 
                 // To-Do Fullscreen Sheet
                 Positioned.fill(
                   child: IgnorePointer(
                     ignoring: !_isTodoOpen,
                     child: AnimatedSwitcher(
-                      duration: AppMotion.medium,
+                      duration: AppMotion.sheet,
+                      reverseDuration: AppMotion.sheetReverse,
                       switchInCurve: AppMotion.smoothOut,
                       switchOutCurve: AppMotion.smoothInOut,
                       transitionBuilder: (child, anim) => FadeTransition(
                         opacity: anim,
                         child: SlideTransition(
                           position: Tween<Offset>(
-                            begin: const Offset(0, 0.08),
+                            begin: const Offset(0, 0.05),
                             end: Offset.zero,
                           ).animate(anim),
-                          child: child,
+                          child: ScaleTransition(
+                            scale: Tween<double>(begin: 0.97, end: 1.0)
+                                .animate(anim),
+                            child: child,
+                          ),
                         ),
                       ),
                       child: _isTodoOpen
