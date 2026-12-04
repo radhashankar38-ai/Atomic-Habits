@@ -1,0 +1,4 @@
+v2.1.0:
+- Updated release v2.1.0
+- Smooth, synchronized Home-to-To-Do page transition
+- Offline-first habit tracking, checklists, timers, widgets & reminders
