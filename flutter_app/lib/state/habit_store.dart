@@ -22,8 +22,18 @@ class HabitStore extends ChangeNotifier {
   static const _kNotifyTodos = 'notifyTodos';
   static const _kHaptics = 'hapticsEnabled';
   static const _kDailyQuote = 'dailyQuote';
+  static const _kStepTrackerConnected = 'stepTrackerConnected';
+  static const _kSyncedSteps = 'syncedSteps';
+  static const _kSyncedStepGoal = 'syncedStepGoal';
+  static const _kSyncedGoalReached = 'syncedGoalReached';
+  static const _kSyncedStepDate = 'syncedStepDate';
   static const _widgetChannel =
       MethodChannel('com.atomichabits.atomic_habits/widget');
+
+  static const stepTrackerHabitId = 'app_steps_tracker';
+  static const stepTrackerPackage = 'com.steptracker.Step_Tracker.steps_tracker';
+  static const stepTrackerDownloadUrl =
+      'https://github.com/radhashankar38-ai/Steper/releases/latest/download/Steps-Tracker.apk';
 
   static const List<String> defaultNotificationTimes = [
     '09:00',
@@ -50,6 +60,19 @@ class HabitStore extends ChangeNotifier {
   bool _hapticsEnabled = true;
   DailyQuote? _quote;
 
+  // Step-Tracker Integration
+  bool _isStepTrackerInstalled = false;
+  bool _isStepTrackerConnected = false;
+  int _syncedSteps = 0;
+  int _syncedStepGoal = 10000;
+  bool _syncedGoalReached = false;
+  String _syncedStepDate = '';
+  bool _isSyncingStepTracker = false;
+  void Function(String? tab, {String? editTodoId})? _onOpenTabHandler;
+  bool _methodChannelRegistered = false;
+  Future<void>? _activeStepSyncFuture;
+  bool _resyncQueued = false;
+
   // Navigation & Filters
   AppTab _activeTab = AppTab.home;
   int _tabDirection = 1;
@@ -74,6 +97,14 @@ class HabitStore extends ChangeNotifier {
   bool get notifyTodos => _notifyTodos;
   bool get hapticsEnabled => _hapticsEnabled;
   DailyQuote? get quote => _quote;
+
+  bool get isStepTrackerInstalled => _isStepTrackerInstalled;
+  bool get isStepTrackerConnected => _isStepTrackerConnected;
+  int get syncedSteps => _syncedSteps;
+  int get syncedStepGoal => _syncedStepGoal;
+  bool get syncedGoalReached => _syncedGoalReached;
+  String get syncedStepDate => _syncedStepDate;
+  bool get isSyncingStepTracker => _isSyncingStepTracker;
 
   AppTab get activeTab => _activeTab;
   int get tabDirection => _tabDirection;
@@ -133,17 +164,47 @@ class HabitStore extends ChangeNotifier {
   );
 
   Future<void> init({bool fetchRemoteQuote = true}) async {
+    _setupMethodChannel();
     _prefs = await SharedPreferences.getInstance();
     _loadFromPrefs();
     _loaded = true;
     notifyListeners();
     _syncHomeWidget();
     if (fetchRemoteQuote) {
-      await fetchDailyQuote();
+      await Future.wait([
+        syncStepTrackerConnection(),
+        fetchDailyQuote(),
+      ]);
     } else {
       _quote ??= _defaultFallbackQuote;
       notifyListeners();
     }
+  }
+
+  void setOpenTabHandler(
+    void Function(String? tab, {String? editTodoId})? handler,
+  ) {
+    _onOpenTabHandler = handler;
+    if (handler != null) {
+      _setupMethodChannel();
+    }
+  }
+
+  void _setupMethodChannel() {
+    if (_methodChannelRegistered) return;
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _methodChannelRegistered = true;
+    _widgetChannel.setMethodCallHandler((call) async {
+      if (call.method == 'openTab') {
+        final args = call.arguments;
+        final tab = args is Map ? args['tab']?.toString() : null;
+        final editTodoId = args is Map ? args['editTodoId']?.toString() : null;
+        _onOpenTabHandler?.call(tab, editTodoId: editTodoId);
+      } else if (call.method == 'onStepTrackerSync') {
+        await syncStepTrackerConnection();
+      }
+      return null;
+    });
   }
 
   void _loadFromPrefs() {
@@ -167,6 +228,28 @@ class HabitStore extends ChangeNotifier {
     _notifyHabits = prefs.getBool(_kNotifyHabits) ?? true;
     _notifyTodos = prefs.getBool(_kNotifyTodos) ?? true;
     _hapticsEnabled = prefs.getBool(_kHaptics) ?? true;
+
+    _isStepTrackerConnected = prefs.getBool(_kStepTrackerConnected) ?? false;
+    final storedGoal = prefs.getInt(_kSyncedStepGoal) ?? 10000;
+    _syncedStepGoal = storedGoal > 0 ? storedGoal : 10000;
+    final storedDate = prefs.getString(_kSyncedStepDate) ?? '';
+    final todayStr = formatDate(DateTime.now());
+    if (storedDate == todayStr) {
+      _syncedSteps = (prefs.getInt(_kSyncedSteps) ?? 0).clamp(0, 10000000);
+      _syncedGoalReached = prefs.getBool(_kSyncedGoalReached) ?? false;
+      _syncedStepDate = storedDate;
+    } else {
+      _syncedSteps = 0;
+      _syncedGoalReached = false;
+      _syncedStepDate = todayStr;
+    }
+    if (_isStepTrackerConnected) {
+      _ensureStepTrackerHabitSynced(_syncedStepGoal);
+      if (_syncedGoalReached ||
+          (_syncedStepGoal > 0 && _syncedSteps >= _syncedStepGoal)) {
+        _autoTickStepTrackerForToday(todayStr);
+      }
+    }
   }
 
   List<Habit> _dedupeHabits(List<Habit> list) {
@@ -287,7 +370,33 @@ class HabitStore extends ChangeNotifier {
     await prefs.setBool(_kNotifyHabits, _notifyHabits);
     await prefs.setBool(_kNotifyTodos, _notifyTodos);
     await prefs.setBool(_kHaptics, _hapticsEnabled);
+    await _saveStepTrackerPrefs();
     await _syncHomeWidget();
+  }
+
+  Future<void> _saveStepTrackerPrefs() async {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    await prefs.setBool(_kStepTrackerConnected, _isStepTrackerConnected);
+    await prefs.setInt(_kSyncedSteps, _syncedSteps);
+    await prefs.setInt(_kSyncedStepGoal, _syncedStepGoal);
+    await prefs.setBool(_kSyncedGoalReached, _syncedGoalReached);
+    await prefs.setString(_kSyncedStepDate, _syncedStepDate);
+  }
+
+  double liveProgressForHabit(Habit h) {
+    final habitComps = _completions[h.id] ?? const [];
+    if (h.id == stepTrackerHabitId && _isStepTrackerConnected) {
+      final todayStr = formatDate(DateTime.now());
+      final isDoneToday = isDateCompleted(habitComps, todayStr);
+      if (isDoneToday || _syncedGoalReached) return 1.0;
+      if (_syncedStepGoal <= 0) return 0.0;
+      return (_syncedSteps / _syncedStepGoal).clamp(0.0, 1.0);
+    }
+    if (h.targetDays > 0) {
+      return (habitComps.length / h.targetDays).clamp(0.0, 1.0);
+    }
+    return habitComps.isNotEmpty ? 1.0 : 0.0;
   }
 
   static MethodChannel get widgetChannel => _widgetChannel;
@@ -309,12 +418,7 @@ class HabitStore extends ChangeNotifier {
           : null;
       final habitComps = _completions[habit.id] ?? const [];
       final doneToday = isDateCompleted(habitComps, todayStr);
-      final double progress;
-      if (habit.targetDays > 0) {
-        progress = (habitComps.length / habit.targetDays).clamp(0.0, 1.0);
-      } else {
-        progress = habitComps.isNotEmpty ? 1.0 : 0.0;
-      }
+      final progress = liveProgressForHabit(habit);
       return {
         'id': habit.id,
         'name': habit.name.toUpperCase(),
@@ -422,6 +526,286 @@ class HabitStore extends ChangeNotifier {
 
     if (changed) {
       notifyListeners();
+    }
+    await syncStepTrackerConnection();
+  }
+
+  Future<void> syncStepTrackerConnection() async {
+    if (_activeStepSyncFuture != null) {
+      _resyncQueued = true;
+      return _activeStepSyncFuture!;
+    }
+    _activeStepSyncFuture = _performStepTrackerSync();
+    try {
+      await _activeStepSyncFuture;
+    } finally {
+      _activeStepSyncFuture = null;
+      if (_resyncQueued) {
+        _resyncQueued = false;
+        await syncStepTrackerConnection();
+      }
+    }
+  }
+
+  Future<void> _performStepTrackerSync() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _isSyncingStepTracker = true;
+    notifyListeners();
+    try {
+      final data = await _widgetChannel
+          .invokeMapMethod<String, dynamic>('queryStepTrackerData');
+      if (data != null) {
+        await applyStepTrackerData(data);
+      }
+    } on MissingPluginException {
+      // No host channel attached during headless Flutter tests.
+    } catch (_) {
+    } finally {
+      _isSyncingStepTracker = false;
+      notifyListeners();
+    }
+  }
+
+  @visibleForTesting
+  Future<void> applyStepTrackerData(Map<String, dynamic> data) async {
+    final todayStr = formatDate(DateTime.now());
+    final installed = data['installed'] == true;
+    final connected = data['connected'] == true;
+    final rawDate = (data['date'] ?? '').toString().trim();
+    final rawGoal = (data['dailyGoal'] as num?)?.toInt() ?? 10000;
+    final nextGoal = rawGoal > 0 ? rawGoal : 10000;
+    final rawSteps =
+        ((data['todaySteps'] as num?)?.toInt() ?? 0).clamp(0, 10000000);
+    final rawGoalReached = data['goalReached'] == true;
+
+    final isTodayData = rawDate.isEmpty || rawDate == todayStr;
+    final nextSteps = isTodayData ? rawSteps : 0;
+    final nextGoalReached =
+        isTodayData && (rawGoalReached || (nextGoal > 0 && nextSteps >= nextGoal));
+    final nextDate = isTodayData ? todayStr : rawDate;
+
+    var dataChanged = false;
+    if (_isStepTrackerInstalled != installed) {
+      _isStepTrackerInstalled = installed;
+      dataChanged = true;
+    }
+    if (_isStepTrackerConnected != connected) {
+      _isStepTrackerConnected = connected;
+      dataChanged = true;
+    }
+    if (_syncedSteps != nextSteps) {
+      _syncedSteps = nextSteps;
+      dataChanged = true;
+    }
+    if (_syncedStepGoal != nextGoal) {
+      _syncedStepGoal = nextGoal;
+      dataChanged = true;
+    }
+    if (_syncedGoalReached != nextGoalReached) {
+      _syncedGoalReached = nextGoalReached;
+      dataChanged = true;
+    }
+    if (_syncedStepDate != nextDate) {
+      _syncedStepDate = nextDate;
+      dataChanged = true;
+    }
+
+    var habitsOrCompletionsChanged = false;
+    if (_isStepTrackerConnected) {
+      if (_ensureStepTrackerHabitSynced(nextGoal)) {
+        habitsOrCompletionsChanged = true;
+      }
+      if (nextGoalReached && _autoTickStepTrackerForToday(todayStr)) {
+        habitsOrCompletionsChanged = true;
+      }
+    }
+
+    if (dataChanged || habitsOrCompletionsChanged) {
+      await _saveStepTrackerPrefs();
+      if (habitsOrCompletionsChanged) {
+        await _saveAll();
+      } else {
+        await _syncHomeWidget();
+      }
+      notifyListeners();
+    }
+  }
+
+  bool _ensureStepTrackerHabitSynced(int goal) {
+    final expectedName = 'Walk $goal Steps';
+    final activeIdx = _habits.indexWhere((h) => h.id == stepTrackerHabitId);
+    if (activeIdx != -1) {
+      final existing = _habits[activeIdx];
+      var updated = existing;
+      var changed = false;
+      if (existing.name != expectedName) {
+        updated = updated.copyWith(name: expectedName);
+        changed = true;
+      }
+      if (existing.color.toLowerCase() != '#ffffff') {
+        updated = updated.copyWith(color: '#ffffff');
+        changed = true;
+      }
+      if (existing.category != 'fitness') {
+        updated = updated.copyWith(category: 'fitness');
+        changed = true;
+      }
+      if (existing.completedAt != null) {
+        updated = updated.copyWith(clearCompletedAt: true);
+        changed = true;
+      }
+      if (changed) {
+        final nextList = List<Habit>.from(_habits);
+        nextList[activeIdx] = updated;
+        _habits = nextList;
+      }
+      if (!_completions.containsKey(stepTrackerHabitId)) {
+        _completions = {..._completions, stepTrackerHabitId: []};
+        changed = true;
+      }
+      return changed;
+    }
+
+    final completedIdx =
+        _completedHabits.indexWhere((h) => h.id == stepTrackerHabitId);
+    if (completedIdx != -1) {
+      final restored = _completedHabits[completedIdx].copyWith(
+        name: expectedName,
+        color: '#ffffff',
+        category: 'fitness',
+        clearCompletedAt: true,
+      );
+      _completedHabits =
+          _completedHabits.where((h) => h.id != stepTrackerHabitId).toList();
+      _habits = [restored, ..._habits];
+      _completions = {
+        ..._completions,
+        stepTrackerHabitId: _completions[stepTrackerHabitId] ?? [],
+      };
+      return true;
+    }
+
+    final created = Habit(
+      id: stepTrackerHabitId,
+      name: expectedName,
+      color: '#ffffff',
+      createdAt: DateTime.now().toIso8601String(),
+      targetDays: 30,
+      category: 'fitness',
+      notes: 'Auto-synced daily with Steper.',
+    );
+    _habits = [created, ..._habits];
+    _completions = {
+      ..._completions,
+      stepTrackerHabitId: _completions[stepTrackerHabitId] ?? [],
+    };
+    return true;
+  }
+
+  bool _autoTickStepTrackerForToday(String todayStr) {
+    final existing = List<String>.from(_completions[stepTrackerHabitId] ?? []);
+    if (isDateCompleted(existing, todayStr)) {
+      return false;
+    }
+    final nowIso = DateTime.now().toIso8601String();
+    _completions = {
+      ..._completions,
+      stepTrackerHabitId: [...existing, nowIso],
+    };
+    return true;
+  }
+
+  Future<bool> connectStepTrackerApp() async {
+    var installed = _isStepTrackerInstalled;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final nativeInstalled = await _widgetChannel.invokeMethod<bool>(
+          'isAppInstalled',
+          {'packageName': stepTrackerPackage},
+        );
+        if (nativeInstalled == false) {
+          _isStepTrackerInstalled = false;
+          _isStepTrackerConnected = false;
+          notifyListeners();
+          return false;
+        }
+        if (nativeInstalled == true) {
+          installed = true;
+        }
+        await _widgetChannel.invokeMethod<bool>(
+          'setStepTrackerConnected',
+          {'connected': true},
+        );
+      } on MissingPluginException {
+        installed = true;
+      } catch (_) {}
+    }
+
+    _isStepTrackerInstalled = installed;
+    _isStepTrackerConnected = true;
+    final todayStr = formatDate(DateTime.now());
+    _ensureStepTrackerHabitSynced(_syncedStepGoal);
+    if (_syncedGoalReached ||
+        (_syncedStepGoal > 0 && _syncedSteps >= _syncedStepGoal)) {
+      _autoTickStepTrackerForToday(todayStr);
+    }
+    await _saveStepTrackerPrefs();
+    await _saveAll();
+    triggerHaptic(heavy: true);
+    notifyListeners();
+
+    await syncStepTrackerConnection();
+    return true;
+  }
+
+  Future<void> disconnectStepTrackerApp() async {
+    await _notifyNativeStepTrackerConnected(false);
+    _isStepTrackerConnected = false;
+    await _saveStepTrackerPrefs();
+    await _syncHomeWidget();
+    triggerHaptic();
+    notifyListeners();
+  }
+
+  Future<void> _notifyNativeStepTrackerConnected(bool connected) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _widgetChannel.invokeMethod<bool>(
+        'setStepTrackerConnected',
+        {'connected': connected},
+      );
+    } on MissingPluginException {
+      // No host channel attached during headless Flutter tests.
+    } catch (_) {}
+  }
+
+  Future<bool> openStepTrackerApp() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _widgetChannel.invokeMethod<bool>(
+            'openApp',
+            {'packageName': stepTrackerPackage},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> openStepTrackerDownload() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _widgetChannel.invokeMethod<bool>(
+            'openExternalUrl',
+            {'url': stepTrackerDownloadUrl},
+          ) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -683,11 +1067,16 @@ class HabitStore extends ChangeNotifier {
   }
 
   void deleteHabit(String habitId) {
+    final deletingStepHabit = habitId == stepTrackerHabitId;
     _habits = _habits.where((h) => h.id != habitId).toList();
     _completedHabits = _completedHabits.where((h) => h.id != habitId).toList();
     final updated = Map<String, List<String>>.from(_completions);
     updated.remove(habitId);
     _completions = updated;
+    if (deletingStepHabit && _isStepTrackerConnected) {
+      _isStepTrackerConnected = false;
+      _notifyNativeStepTrackerConnected(false);
+    }
     _ensureValidCategory();
     triggerHaptic(heavy: true);
     notifyListeners();
@@ -728,7 +1117,9 @@ class HabitStore extends ChangeNotifier {
       };
       triggerHaptic(heavy: true);
 
-      if (habit.targetDays > 0 && newCompletions.length >= habit.targetDays) {
+      if (habit.id != stepTrackerHabitId &&
+          habit.targetDays > 0 &&
+          newCompletions.length >= habit.targetDays) {
         mastered = true;
         final completedHabit = habit.copyWith(completedAt: nowIso);
         _pendingCertificateHabit = completedHabit;
@@ -929,6 +1320,9 @@ class HabitStore extends ChangeNotifier {
 
   Future<void> clearAllData() async {
     await _prefs?.clear();
+    if (_isStepTrackerConnected) {
+      await _notifyNativeStepTrackerConnected(false);
+    }
     _habits = [];
     _completedHabits = [];
     _completions = {};
@@ -945,6 +1339,11 @@ class HabitStore extends ChangeNotifier {
     _notifyHabits = true;
     _notifyTodos = true;
     _hapticsEnabled = true;
+    _isStepTrackerConnected = false;
+    _syncedSteps = 0;
+    _syncedStepGoal = 10000;
+    _syncedGoalReached = false;
+    _syncedStepDate = '';
     triggerHaptic(heavy: true);
     notifyListeners();
     await _syncHomeWidget();
