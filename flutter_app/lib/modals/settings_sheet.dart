@@ -8,6 +8,7 @@ import '../models/habit.dart';
 import '../state/habit_store.dart';
 import '../utils/share_helper.dart';
 import '../widgets/glass.dart';
+import 'add_apps_sheet.dart';
 import 'time_picker_dialog.dart';
 
 class SettingsSheet extends StatefulWidget {
@@ -27,6 +28,9 @@ class SettingsSheet extends StatefulWidget {
 class _SettingsSheetState extends State<SettingsSheet>
     with SingleTickerProviderStateMixin {
   late final AnimationController _gradientController;
+  String? _testStatusText;
+  bool _testPermissionBlocked = false;
+  bool _isTestingNotification = false;
 
   @override
   void initState() {
@@ -35,6 +39,11 @@ class _SettingsSheetState extends State<SettingsSheet>
       vsync: this,
       duration: const Duration(seconds: 3),
     )..repeat(reverse: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.store.syncStepTrackerConnection();
+      }
+    });
   }
 
   @override
@@ -56,20 +65,52 @@ class _SettingsSheetState extends State<SettingsSheet>
   }
 
   Future<void> _sendTestNotification(HabitStore store) async {
-    await store.requestNotificationPermission();
-    final kind = store.notifyHabits ? 'habits' : 'todos';
-    final sent = await store.sendTestNotification(kind: kind);
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.surfaceDark,
-        content: Text(
-          sent
-              ? 'Preview notification sent to your device!'
-              : 'Notification schedule saved. Enable notifications on Android to preview.',
-          style: const TextStyle(color: Colors.white),
+    if (_isTestingNotification) return;
+    setState(() => _isTestingNotification = true);
+    try {
+      final permitted = await store.requestNotificationPermission();
+      final kind = store.notifyHabits ? 'habits' : 'todos';
+      final sent = permitted
+          ? await store.sendTestNotification(kind: kind)
+          : false;
+      if (!mounted) return;
+      setState(() {
+        _testPermissionBlocked = !sent;
+        _testStatusText = sent
+            ? 'Preview notification sent!'
+            : 'Enable notifications in Android Settings to receive alerts.';
+      });
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          duration: const Duration(milliseconds: 1800),
+          backgroundColor: AppColors.surfaceDark,
+          content: Text(
+            sent
+                ? 'Preview notification sent to your device!'
+                : 'Notification schedule saved. Enable notifications on Android to preview.',
+            style: const TextStyle(color: Colors.white),
+          ),
         ),
+      );
+    } finally {
+      if (mounted) setState(() => _isTestingNotification = false);
+    }
+  }
+
+  void _openAddApps(HabitStore store) {
+    store.syncStepTrackerConnection();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.6),
+      sheetAnimationStyle: const AnimationStyle(
+        duration: AppMotion.sheet,
+        reverseDuration: AppMotion.sheetReverse,
+        curve: AppMotion.smoothOut,
+        reverseCurve: AppMotion.smoothInOut,
       ),
+      builder: (_) => AddAppsSheet(store: store),
     );
   }
 
@@ -379,10 +420,15 @@ class _SettingsSheetState extends State<SettingsSheet>
                           child: store.notificationsEnabled
                               ? _NotificationCustomizationSection(
                                   store: store,
+                                  testStatusText: _testStatusText,
+                                  testPermissionBlocked: _testPermissionBlocked,
+                                  isTestingNotification: _isTestingNotification,
                                   onEditTimeSlot: (idx) =>
                                       _editNotificationSlot(store, idx),
                                   onTestNotification: () =>
                                       _sendTestNotification(store),
+                                  onOpenNotificationSettings:
+                                      store.openNotificationSettings,
                                 )
                               : const SizedBox.shrink(),
                         ),
@@ -397,6 +443,73 @@ class _SettingsSheetState extends State<SettingsSheet>
                     ),
                   ),
                   const SizedBox(height: 12),
+
+                  // Add Apps
+                  BounceTap(
+                    onTap: () => _openAddApps(store),
+                    child: GlassPanel(
+                      borderRadius: 16,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 14,
+                      ),
+                      backgroundColor: AppColors.blue.withValues(alpha: 0.14),
+                      borderColor: AppColors.blue.withValues(alpha: 0.30),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            LucideIcons.plug,
+                            size: 16,
+                            color: AppColors.blue,
+                          ),
+                          const SizedBox(width: 10),
+                          const Expanded(
+                            child: Text(
+                              'Add Apps',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                          if (store.isStepTrackerConnected) ...[
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color:
+                                    AppColors.iosGreen.withValues(alpha: 0.18),
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(
+                                  color: AppColors.iosGreen
+                                      .withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: const Text(
+                                'CONNECTED',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                  color: AppColors.iosGreen,
+                                  letterSpacing: 0.8,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
+                          const Icon(
+                            LucideIcons.chevronRight,
+                            size: 16,
+                            color: AppColors.zinc400,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
 
                   // Import Data
                   BounceTap(
@@ -505,7 +618,7 @@ class _SettingsSheetState extends State<SettingsSheet>
 
                   // Version & Developer Credit
                   const Text(
-                    'VERSION 1.2.0',
+                    'VERSION 2.5.0',
                     style: TextStyle(
                       fontSize: 10,
                       fontWeight: FontWeight.w700,
@@ -563,13 +676,21 @@ class _SettingsSheetState extends State<SettingsSheet>
 
 class _NotificationCustomizationSection extends StatelessWidget {
   final HabitStore store;
+  final String? testStatusText;
+  final bool testPermissionBlocked;
+  final bool isTestingNotification;
   final ValueChanged<int> onEditTimeSlot;
   final VoidCallback onTestNotification;
+  final VoidCallback onOpenNotificationSettings;
 
   const _NotificationCustomizationSection({
     required this.store,
+    this.testStatusText,
+    this.testPermissionBlocked = false,
+    this.isTestingNotification = false,
     required this.onEditTimeSlot,
     required this.onTestNotification,
+    required this.onOpenNotificationSettings,
   });
 
   @override
@@ -740,7 +861,7 @@ class _NotificationCustomizationSection extends StatelessWidget {
               const Spacer(),
               BounceTap(
                 scaleDown: 0.95,
-                onTap: onTestNotification,
+                onTap: isTestingNotification ? null : onTestNotification,
                 child: Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
@@ -753,16 +874,26 @@ class _NotificationCustomizationSection extends StatelessWidget {
                       color: AppColors.blue.withValues(alpha: 0.35),
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.notifications_active_rounded,
-                        size: 12,
-                        color: AppColors.blue,
-                      ),
-                      SizedBox(width: 5),
-                      Text(
+                      if (isTestingNotification)
+                        const SizedBox(
+                          width: 12,
+                          height: 12,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.8,
+                            color: AppColors.blue,
+                          ),
+                        )
+                      else
+                        const Icon(
+                          Icons.notifications_active_rounded,
+                          size: 12,
+                          color: AppColors.blue,
+                        ),
+                      const SizedBox(width: 5),
+                      const Text(
                         'Test',
                         style: TextStyle(
                           fontSize: 11,
@@ -776,6 +907,74 @@ class _NotificationCustomizationSection extends StatelessWidget {
               ),
             ],
           ),
+          if (testStatusText != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: (testPermissionBlocked
+                        ? AppColors.orange
+                        : AppColors.iosGreen)
+                    .withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: (testPermissionBlocked
+                          ? AppColors.orange
+                          : AppColors.iosGreen)
+                      .withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  Icon(
+                    testPermissionBlocked
+                        ? LucideIcons.alertCircle
+                        : LucideIcons.checkCircle,
+                    size: 13,
+                    color: testPermissionBlocked
+                        ? AppColors.orange
+                        : AppColors.iosGreen,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      testStatusText!,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  if (testPermissionBlocked) ...[
+                    const SizedBox(width: 8),
+                    BounceTap(
+                      scaleDown: 0.95,
+                      onTap: onOpenNotificationSettings,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.orange.withValues(alpha: 0.22),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text(
+                          'Enable',
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            color: AppColors.orange,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 8),
           const Text(
             'Tasks with a reminder time also trigger a dedicated alert.',

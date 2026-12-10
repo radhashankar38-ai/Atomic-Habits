@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:atomic_habits/constants/app_constants.dart';
 import 'package:atomic_habits/main.dart';
 import 'package:atomic_habits/models/habit.dart';
 import 'package:atomic_habits/state/habit_store.dart';
@@ -36,23 +37,91 @@ void main() {
       );
     });
 
-    test('calculateStreak negative missed days locks habit up to 10 days', () {
+    test('missed days never lock habit and subtract 1 per missed day clamped at 0', () {
       final now = DateTime(2026, 11, 26, 10, 0);
-      // Created Nov 24, no completions -> missed Nov 25 & Nov 24 => -3
+      // No completions at all -> never negative, stays 0.
+      expect(calculateStreak([], '2026-11-24T08:00:00', nowOverride: now), 0);
+      expect(calculateStreak([], '2026-11-26T08:00:00', nowOverride: now), 0);
+      expect(calculateStreak([], '2026-11-01T08:00:00', nowOverride: now), 0);
+      expect(getStreakCount([], nowOverride: now), 0);
+
+      // Completed 5 consecutive days Nov 20..24, missed Nov 25, today Nov 26:
+      // 1 missed day removes 1 from streak -> 4 days; ceil(4*4/2) = 8.
+      final fiveDayComps = [
+        '2026-11-20T08:00:00',
+        '2026-11-21T08:00:00',
+        '2026-11-22T08:00:00',
+        '2026-11-23T08:00:00',
+        '2026-11-24T08:00:00',
+      ];
+      expect(getStreakCount(fiveDayComps, nowOverride: now), 4);
+      expect(calculateStreak(fiveDayComps, '2026-11-20T08:00:00', nowOverride: now), 8);
+
+      // Missed 2 days (Nov 25, Nov 26) -> 3 days remaining on Nov 27.
       expect(
-        calculateStreak([], '2026-11-24T08:00:00', nowOverride: now),
-        -3,
+        getStreakCount(fiveDayComps, nowOverride: DateTime(2026, 11, 27, 10, 0)),
+        3,
       );
-      // Created Nov 26 (today) -> 0 missed days before today
+      // Ticking Nov 27 adds +1 -> 4 days!
       expect(
-        calculateStreak([], '2026-11-26T08:00:00', nowOverride: now),
+        getStreakCount(
+          [...fiveDayComps, '2026-11-27T09:00:00'],
+          nowOverride: DateTime(2026, 11, 27, 10, 0),
+        ),
+        4,
+      );
+
+      // Missed many days -> clamped at 0, subsequent completion starts from 1.
+      expect(
+        getStreakCount(fiveDayComps, nowOverride: DateTime(2026, 12, 10, 10, 0)),
         0,
       );
-      // Missed > 10 days -> returns 0
       expect(
-        calculateStreak([], '2026-11-01T08:00:00', nowOverride: now),
-        0,
+        getStreakCount(
+          [...fiveDayComps, '2026-12-10T09:00:00'],
+          nowOverride: DateTime(2026, 12, 10, 10, 0),
+        ),
+        1,
       );
+    });
+
+    test('HabitStore never locks a habit after missed days and allows toggling today',
+        () async {
+      final threeDaysAgo = DateTime.now().subtract(const Duration(days: 3));
+      final twoDaysAgo = DateTime.now().subtract(const Duration(days: 2));
+      SharedPreferences.setMockInitialValues({});
+      final store = HabitStore();
+      await store.init(fetchRemoteQuote: false);
+
+      store.importBackupJson('''
+      {
+        "habits": [
+          {
+            "id": "h_missed",
+            "name": "Stretch",
+            "color": "#fa114f",
+            "createdAt": "${threeDaysAgo.toIso8601String()}",
+            "targetDays": 10,
+            "category": "fitness"
+          }
+        ],
+        "completions": {
+          "h_missed": [
+            "${threeDaysAgo.toIso8601String()}",
+            "${twoDaysAgo.toIso8601String()}"
+          ]
+        }
+      }
+      ''');
+
+      // Yesterday was missed (1 missed day): streak drops from 2 to 1.
+      expect(getStreakCount(store.completions['h_missed']), 1);
+
+      // Habit is NOT locked and can still be ticked today, raising streak to 2.
+      final todayStr = formatDate(DateTime.now());
+      store.toggleCompletion('h_missed', todayStr);
+      expect(isDateCompleted(store.completions['h_missed'], todayStr), isTrue);
+      expect(getStreakCount(store.completions['h_missed']), 2);
     });
 
     test('computeStats calculates points and ranks accurately', () {
@@ -517,6 +586,274 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
       expect(store.activeNotificationTimes.first, '08:00');
       expect(find.text('8:00 AM'), findsOneWidget);
+    });
+  });
+
+  group('Add Apps and Step-Tracker integration', () {
+    test('White color option and HabitStore Step-Tracker auto-create and auto-tick',
+        () async {
+      final whiteOption = findHabitColor('#ffffff');
+      expect(whiteOption.name, 'White');
+      expect(whiteOption.hex, '#ffffff');
+      expect(whiteOption.color, const Color(0xFFFFFFFF));
+
+      SharedPreferences.setMockInitialValues({});
+      final store = HabitStore();
+      await store.init(fetchRemoteQuote: false);
+
+      store.addHabit(
+        name: 'Read',
+        colorHex: '#fa114f',
+        targetDays: 10,
+        category: 'learning',
+        notes: '',
+      );
+
+      final today = formatDate(DateTime.now());
+      final yesterday =
+          formatDate(DateTime.now().subtract(const Duration(days: 1)));
+
+      // Stale yesterday goalReached does not tick today.
+      await store.applyStepTrackerData({
+        'installed': true,
+        'connected': true,
+        'date': yesterday,
+        'todaySteps': 12000,
+        'dailyGoal': 10000,
+        'goalReached': true,
+      });
+
+      expect(store.isStepTrackerConnected, isTrue);
+      expect(store.activeHabits.first.id, HabitStore.stepTrackerHabitId);
+      expect(store.activeHabits.first.name, 'Walk 10000 Steps');
+      expect(store.activeHabits.first.color, '#ffffff');
+      expect(store.syncedSteps, 0);
+      expect(
+        isDateCompleted(store.completions[HabitStore.stepTrackerHabitId], today),
+        isFalse,
+      );
+
+      // Partial steps today update live progress without ticking yet.
+      await store.applyStepTrackerData({
+        'installed': true,
+        'connected': true,
+        'date': today,
+        'todaySteps': 6420,
+        'dailyGoal': 10000,
+        'goalReached': false,
+      });
+
+      final stepHabit = store.activeHabits.first;
+      expect(store.liveProgressForHabit(stepHabit), closeTo(0.642, 1e-6));
+      expect(
+        isDateCompleted(store.completions[HabitStore.stepTrackerHabitId], today),
+        isFalse,
+      );
+
+      // Updating goal and crossing it renames the habit and auto-ticks today.
+      await store.applyStepTrackerData({
+        'installed': true,
+        'connected': true,
+        'date': today,
+        'todaySteps': 8250,
+        'dailyGoal': 8000,
+        'goalReached': true,
+      });
+
+      expect(store.activeHabits.first.name, 'Walk 8000 Steps');
+      expect(store.liveProgressForHabit(store.activeHabits.first), 1.0);
+      expect(
+        isDateCompleted(store.completions[HabitStore.stepTrackerHabitId], today),
+        isTrue,
+      );
+
+      // Reaching 30 days does not archive the auto-synced habit out of activeHabits.
+      final pastCompletions = List.generate(
+        29,
+        (i) => DateTime.now()
+            .subtract(Duration(days: i + 1))
+            .toIso8601String(),
+      );
+      store.importBackupJson('''
+      {
+        "habits": [
+          {"id": "${HabitStore.stepTrackerHabitId}", "name": "Walk 8000 Steps", "color": "#ffffff", "createdAt": "${DateTime.now().subtract(const Duration(days: 40)).toIso8601String()}", "targetDays": 30, "category": "fitness"}
+        ],
+        "completions": {
+          "${HabitStore.stepTrackerHabitId}": ${pastCompletions.map((e) => '"$e"').toList()}
+        }
+      }
+      ''');
+      final mastered = store.toggleCompletion(HabitStore.stepTrackerHabitId, today);
+      expect(mastered, isFalse);
+      expect(
+        store.activeHabits.any((h) => h.id == HabitStore.stepTrackerHabitId),
+        isTrue,
+      );
+      expect(store.allCompletedHabits, isEmpty);
+    });
+
+    testWidgets(
+        'Settings Add Apps sheet handles not-installed, connect, live sync, and disconnect',
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      var mockInstalled = false;
+      var mockConnected = false;
+      var mockSteps = 6420;
+      var mockGoal = 10000;
+      var mockGoalReached = false;
+      String? lastOpenedUrl;
+      String? lastOpenedPackage;
+
+      var testNotifCount = 0;
+
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(HabitStore.widgetChannel, (call) async {
+        switch (call.method) {
+          case 'isAppInstalled':
+            return mockInstalled;
+          case 'queryStepTrackerData':
+            return <String, dynamic>{
+              'installed': mockInstalled,
+              'connected': mockConnected,
+              'date': formatDate(DateTime.now()),
+              'todaySteps': mockSteps,
+              'dailyGoal': mockGoal,
+              'goalReached': mockGoalReached,
+            };
+          case 'setStepTrackerConnected':
+            final args = call.arguments as Map?;
+            mockConnected = args?['connected'] == true;
+            return true;
+          case 'openExternalUrl':
+            final args = call.arguments as Map?;
+            lastOpenedUrl = args?['url']?.toString();
+            return true;
+          case 'openApp':
+            final args = call.arguments as Map?;
+            lastOpenedPackage = args?['packageName']?.toString();
+            return true;
+          case 'requestNotificationPermission':
+            return true;
+          case 'testNotification':
+            testNotifCount++;
+            return true;
+          case 'updateWidgets':
+            return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(HabitStore.widgetChannel, null);
+      });
+
+      SharedPreferences.setMockInitialValues({'habitTrackerUserName': 'Sam'});
+      final store = HabitStore();
+      await store.init(fetchRemoteQuote: false);
+
+      await tester.pumpWidget(AtomicHabitsApp(store: store));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      // Open Settings and verify VERSION 2.5.0, Test Notification, and Add Apps.
+      await tester.tap(find.byIcon(LucideIcons.settings));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('VERSION 2.5.0'), findsOneWidget);
+      await tester.tap(find.text('Test'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(testNotifCount, 1);
+      expect(find.text('Preview notification sent!'), findsOneWidget);
+
+      expect(find.text('Add Apps'), findsOneWidget);
+      await tester.tap(find.text('Add Apps'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('Steper'), findsOneWidget);
+      expect(find.text('NOT INSTALLED'), findsOneWidget);
+      expect(
+        HabitStore.stepTrackerDownloadUrl,
+        'https://github.com/radhashankar38-ai/Steper/releases',
+      );
+      expect(find.text(HabitStore.stepTrackerDownloadUrl), findsOneWidget);
+      expect(find.text('Download Steper'), findsOneWidget);
+
+      await tester.tap(find.text('Download Steper'));
+      await tester.pump();
+      expect(lastOpenedUrl, HabitStore.stepTrackerDownloadUrl);
+
+      // Simulate installing Step-Tracker and syncing.
+      mockInstalled = true;
+      await store.syncStepTrackerConnection();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('READY'), findsOneWidget);
+      expect(find.text('Connect'), findsOneWidget);
+
+      await tester.tap(find.text('Connect'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(store.isStepTrackerConnected, isTrue);
+      expect(find.text('CONNECTED'), findsAtLeastNWidgets(1));
+      expect(find.text('6420 / 10000 steps'), findsOneWidget);
+      expect(find.text('Sync Now'), findsOneWidget);
+      expect(find.text('Open App'), findsOneWidget);
+      expect(find.text('Disconnect'), findsOneWidget);
+
+      await tester.tap(find.text('Open App'));
+      await tester.pump();
+      expect(lastOpenedPackage, HabitStore.stepTrackerPackage);
+
+      // Close Add Apps and Settings sheets to inspect Home & Progress tabs.
+      await tester.tap(find.byIcon(LucideIcons.x).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      Navigator.of(tester.element(find.text('Settings'))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 2000));
+
+      // HomeTab displays WALK 10000 STEPS and live step subtitle.
+      expect(find.text('WALK 10000 STEPS'), findsOneWidget);
+      expect(find.text('6,420 / 10,000 STEPS'), findsOneWidget);
+
+      // Simulate reaching step goal -> auto-ticks & shows GOAL DONE.
+      mockSteps = 10450;
+      mockGoalReached = true;
+      await store.syncStepTrackerConnection();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+
+      expect(find.text('GOAL DONE'), findsOneWidget);
+
+      // ProgressTab shows AUTO SYNC pill.
+      await tester.tap(find.byIcon(LucideIcons.activity).last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.text('AUTO SYNC'), findsOneWidget);
+      expect(find.text('WALK 10000 STEPS'), findsOneWidget);
+
+      // Open Settings -> Add Apps and test Disconnect.
+      await tester.tap(find.byIcon(LucideIcons.settings));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Add Apps'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.tap(find.text('Disconnect'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(store.isStepTrackerConnected, isFalse);
+      expect(find.text('READY'), findsOneWidget);
+      expect(find.text('Connect'), findsOneWidget);
     });
   });
 }

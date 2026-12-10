@@ -785,6 +785,186 @@ object WidgetStore {
         }
     }
 
+    fun syncStepTrackerState(
+        context: Context,
+        connected: Boolean,
+        date: String,
+        todaySteps: Int,
+        dailyGoal: Int,
+        goalReached: Boolean,
+        updateFlutterPrefs: Boolean
+    ) {
+        val todayStr = todayDateStr()
+        val isToday = date.isBlank() || date == todayStr
+        val effectiveSteps = if (isToday) todaySteps.coerceAtLeast(0) else 0
+        val effectiveGoal = if (dailyGoal > 0) dailyGoal else 10000
+        val effectiveGoalReached = isToday && (goalReached || effectiveSteps >= effectiveGoal)
+        val expectedName = "Walk $effectiveGoal Steps"
+        val stepHabitId = "app_steps_tracker"
+
+        val flutterPrefs = context.getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
+        var newlyCompletedToday = false
+        var doneToday = effectiveGoalReached
+
+        try {
+            val completionsRaw = flutterPrefs.getString(FLUTTER_KEY_COMPLETIONS, null)
+            val completionsObj = if (!completionsRaw.isNullOrEmpty()) {
+                JSONObject(completionsRaw)
+            } else {
+                JSONObject()
+            }
+            val existingCompArr = completionsObj.optJSONArray(stepHabitId) ?: JSONArray()
+            var hasTodayCompletion = false
+            for (i in 0 until existingCompArr.length()) {
+                val entry = existingCompArr.optString(i, "")
+                val parsedDate = parseIsoLocal(entry)
+                val matchesToday = if (parsedDate != null) {
+                    SimpleDateFormat("yyyy-MM-dd", Locale.US).format(parsedDate) == todayStr
+                } else {
+                    entry.startsWith(todayStr)
+                }
+                if (matchesToday) {
+                    hasTodayCompletion = true
+                    break
+                }
+            }
+            doneToday = effectiveGoalReached || hasTodayCompletion
+
+            if (updateFlutterPrefs) {
+                val habitsRaw = flutterPrefs.getString(FLUTTER_KEY_HABITS, "[]") ?: "[]"
+                val habitsArr = try {
+                    JSONArray(habitsRaw)
+                } catch (_: Exception) {
+                    JSONArray()
+                }
+                val editor = flutterPrefs.edit()
+                    .putBoolean("flutter.stepTrackerConnected", connected)
+                    .putLong("flutter.syncedSteps", effectiveSteps.toLong())
+                    .putLong("flutter.syncedStepGoal", effectiveGoal.toLong())
+                    .putBoolean("flutter.syncedGoalReached", effectiveGoalReached)
+                    .putString("flutter.syncedStepDate", if (isToday) todayStr else date)
+
+                if (connected) {
+                    val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date())
+                    var foundIdx = -1
+                    for (i in 0 until habitsArr.length()) {
+                        if (habitsArr.optJSONObject(i)?.optString("id", "") == stepHabitId) {
+                            foundIdx = i
+                            break
+                        }
+                    }
+                    if (foundIdx >= 0) {
+                        val obj = habitsArr.optJSONObject(foundIdx)!!
+                        obj.put("name", expectedName)
+                        obj.put("color", "#ffffff")
+                        obj.put("category", "fitness")
+                        obj.remove("completedAt")
+                    } else {
+                        val created = JSONObject().apply {
+                            put("id", stepHabitId)
+                            put("name", expectedName)
+                            put("color", "#ffffff")
+                            put("createdAt", nowIso)
+                            put("targetDays", 30)
+                            put("category", "fitness")
+                            put("notes", "Auto-synced daily with Steper.")
+                        }
+                        val nextHabits = JSONArray().apply { put(created) }
+                        for (i in 0 until habitsArr.length()) {
+                            nextHabits.put(habitsArr.get(i))
+                        }
+                        editor.putString(FLUTTER_KEY_HABITS, nextHabits.toString())
+
+                        val compRaw = flutterPrefs.getString(FLUTTER_KEY_COMPLETED_HABITS, null)
+                        if (!compRaw.isNullOrEmpty()) {
+                            try {
+                                val compHabits = JSONArray(compRaw)
+                                val filtered = JSONArray()
+                                var removed = false
+                                for (i in 0 until compHabits.length()) {
+                                    val item = compHabits.optJSONObject(i)
+                                    if (item?.optString("id", "") == stepHabitId) {
+                                        removed = true
+                                    } else if (item != null) {
+                                        filtered.put(item)
+                                    }
+                                }
+                                if (removed) {
+                                    editor.putString(FLUTTER_KEY_COMPLETED_HABITS, filtered.toString())
+                                }
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                    if (foundIdx >= 0) {
+                        editor.putString(FLUTTER_KEY_HABITS, habitsArr.toString())
+                    }
+
+                    if (effectiveGoalReached && !hasTodayCompletion) {
+                        existingCompArr.put(nowIso)
+                        completionsObj.put(stepHabitId, existingCompArr)
+                        editor.putString(FLUTTER_KEY_COMPLETIONS, completionsObj.toString())
+                        newlyCompletedToday = true
+                    } else if (!completionsObj.has(stepHabitId)) {
+                        completionsObj.put(stepHabitId, existingCompArr)
+                        editor.putString(FLUTTER_KEY_COMPLETIONS, completionsObj.toString())
+                    }
+                }
+                editor.apply()
+            }
+        } catch (_: Exception) {
+        }
+
+        val progress = if (doneToday) {
+            1.0
+        } else {
+            (effectiveSteps.toDouble() / effectiveGoal.toDouble()).coerceIn(0.0, 1.0)
+        }
+        val bundle = readBundleJson(context)
+        if (bundle != null) {
+            val rings = bundle.optJSONArray("rings") ?: JSONArray()
+            var existingIdx = -1
+            for (i in 0 until rings.length()) {
+                if (rings.optJSONObject(i)?.optString("id", "") == stepHabitId) {
+                    existingIdx = i
+                    break
+                }
+            }
+            if (existingIdx >= 0) {
+                val obj = rings.optJSONObject(existingIdx)!!
+                obj.put("name", expectedName.uppercase(Locale.US))
+                obj.put("color", "#ffffff")
+                obj.put("category", "fitness")
+                obj.put("categoryLabel", "FITNESS")
+                obj.put("progress", progress)
+                obj.put("doneToday", doneToday)
+                bundle.put("rings", rings)
+                saveAllPayloads(context, bundle.toString())
+            } else if (connected) {
+                val ringObj = JSONObject().apply {
+                    put("id", stepHabitId)
+                    put("name", expectedName.uppercase(Locale.US))
+                    put("color", "#ffffff")
+                    put("category", "fitness")
+                    put("categoryLabel", "FITNESS")
+                    put("progress", progress)
+                    put("doneToday", doneToday)
+                }
+                val nextRings = JSONArray().apply { put(ringObj) }
+                for (i in 0 until rings.length()) {
+                    nextRings.put(rings.get(i))
+                }
+                bundle.put("rings", nextRings)
+                saveAllPayloads(context, bundle.toString())
+            }
+        }
+
+        HabitRingsWidgetProvider.updateAllWidgets(context)
+        if (newlyCompletedToday) {
+            TimingWidgetProvider.updateAllWidgets(context)
+        }
+    }
+
     fun colorWithAlpha(color: Int, alpha: Int): Int {
         return Color.argb(
             alpha.coerceIn(0, 255),

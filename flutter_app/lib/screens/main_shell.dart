@@ -58,40 +58,43 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   void _setupWidgetBridge() {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
-    HabitStore.widgetChannel.setMethodCallHandler((call) async {
-      if (call.method == 'openTab' && mounted) {
-        final args = call.arguments;
-        final tab = args is Map ? args['tab']?.toString() : null;
-        final editTodoId = args is Map ? args['editTodoId']?.toString() : null;
+    widget.store.setOpenTabHandler((tab, {editTodoId}) {
+      if (mounted) {
         _openRequestedTab(tab, editTodoId: editTodoId);
       }
-      return null;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      var hasLaunch = false;
       try {
         final launch = await HabitStore.widgetChannel
             .invokeMapMethod<String, dynamic>('consumePendingLaunch');
         if (mounted && launch != null) {
+          hasLaunch = true;
           _openRequestedTab(
             launch['tab']?.toString(),
             editTodoId: launch['editTodoId']?.toString(),
           );
-          return;
         }
       } on MissingPluginException {
         return;
       } catch (_) {}
 
-      try {
-        final tab = await HabitStore.widgetChannel
-            .invokeMethod<String>('consumePendingTab');
-        if (mounted && tab != null && tab.isNotEmpty) {
-          _openRequestedTab(tab);
-        }
-      } on MissingPluginException {
-        // No host bridge in headless tests.
-      } catch (_) {}
+      if (!hasLaunch && mounted) {
+        try {
+          final tab = await HabitStore.widgetChannel
+              .invokeMethod<String>('consumePendingTab');
+          if (mounted && tab != null && tab.isNotEmpty) {
+            _openRequestedTab(tab);
+          }
+        } on MissingPluginException {
+          // No host bridge in headless tests.
+        } catch (_) {}
+      }
+
+      if (mounted && widget.store.notificationsEnabled) {
+        await widget.store.requestNotificationPermission();
+      }
     });
   }
 
@@ -162,7 +165,7 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-      HabitStore.widgetChannel.setMethodCallHandler(null);
+      widget.store.setOpenTabHandler(null);
     }
     WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(_onStoreUpdate);

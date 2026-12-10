@@ -7,12 +7,14 @@ class ActivityRings extends StatelessWidget {
   final List<Habit> habits;
   final Map<String, List<String>> completions;
   final double size;
+  final double Function(Habit)? progressResolver;
 
   const ActivityRings({
     super.key,
     required this.habits,
     required this.completions,
     this.size = 208,
+    this.progressResolver,
   });
 
   @override
@@ -25,7 +27,9 @@ class ActivityRings extends StatelessWidget {
       final color = findHabitColor(habit.color, fallbackIndex: i).color;
       final habitComps = completions[habit.id] ?? const [];
       final double progress;
-      if (habit.targetDays > 0) {
+      if (progressResolver != null) {
+        progress = progressResolver!(habit).clamp(0.0, 1.0);
+      } else if (habit.targetDays > 0) {
         progress = (habitComps.length / habit.targetDays).clamp(0.0, 1.0);
       } else {
         progress = habitComps.isNotEmpty ? 1.0 : 0.0;
@@ -89,6 +93,7 @@ class _AnimatedRingsPainterWidgetState
   @override
   void didUpdateWidget(covariant _AnimatedRingsPainterWidget oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!_specsChanged(oldWidget.specs, widget.specs)) return;
     final oldLen = _newProgresses.length;
     _oldProgresses = List.generate(widget.specs.length, (i) {
       if (i < oldLen) {
@@ -100,6 +105,18 @@ class _AnimatedRingsPainterWidgetState
     });
     _newProgresses = widget.specs.map((s) => s.progress).toList();
     _controller.forward(from: 0);
+  }
+
+  bool _specsChanged(List<_RingSpec> a, List<_RingSpec> b) {
+    if (a.length != b.length) return true;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].radiusRatio != b[i].radiusRatio ||
+          a[i].color != b[i].color ||
+          (a[i].progress - b[i].progress).abs() > 1e-6) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @override

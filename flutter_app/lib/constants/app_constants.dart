@@ -65,11 +65,20 @@ const List<HabitColorOption> habitColors = [
   HabitColorOption(name: 'Zen', hex: '#d4ffea', color: Color(0xFFD4FFEA)),
   HabitColorOption(name: 'Spirit', hex: '#af52de', color: Color(0xFFAF52DE)),
   HabitColorOption(name: 'Mars', hex: '#ff4500', color: Color(0xFFFF4500)),
+  HabitColorOption(name: 'White', hex: '#ffffff', color: Color(0xFFFFFFFF)),
 ];
 
 HabitColorOption findHabitColor(String? hex, {int fallbackIndex = 0}) {
   if (hex != null) {
-    final lower = hex.toLowerCase();
+    final lower = hex.trim().toLowerCase();
+    if (lower == '#ffffff' ||
+        lower == '#fff' ||
+        lower == '0xffffffff' ||
+        lower == 'white') {
+      for (final c in habitColors) {
+        if (c.hex.toLowerCase() == '#ffffff') return c;
+      }
+    }
     for (final c in habitColors) {
       if (c.hex.toLowerCase() == lower) return c;
     }

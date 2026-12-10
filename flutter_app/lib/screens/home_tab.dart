@@ -249,6 +249,8 @@ class _HomeTabState extends State<HomeTab> {
                                       ActivityRings(
                                         habits: chunk,
                                         completions: store.completions,
+                                        progressResolver:
+                                            store.liveProgressForHabit,
                                       ),
                                       const SizedBox(width: 16),
                                       Expanded(
@@ -265,6 +267,21 @@ class _HomeTabState extends State<HomeTab> {
                                                     habit.category != 'other')
                                                 ? findHabitCategory(habit.category)
                                                 : null;
+                                            final isStepHabit =
+                                                habit.id ==
+                                                        HabitStore
+                                                            .stepTrackerHabitId &&
+                                                    store.isStepTrackerConnected;
+                                            final isStepDone = isStepHabit &&
+                                                (isDateCompleted(
+                                                        store.completions[
+                                                            habit.id],
+                                                        todayStr) ||
+                                                    store.syncedGoalReached ||
+                                                    (store.syncedStepGoal > 0 &&
+                                                        store.syncedSteps >=
+                                                            store
+                                                                .syncedStepGoal));
                                             return Padding(
                                               padding: EdgeInsets.only(
                                                 bottom: i == chunk.length - 1 ? 0 : 14,
@@ -300,6 +317,29 @@ class _HomeTabState extends State<HomeTab> {
                                                       ],
                                                     ],
                                                   ),
+                                                  if (isStepHabit) ...[
+                                                    const SizedBox(height: 2),
+                                                    Text(
+                                                      isStepDone
+                                                          ? 'GOAL DONE'
+                                                          : '${formatCountWithCommas(store.syncedSteps)} / ${formatCountWithCommas(store.syncedStepGoal)} STEPS',
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: TextStyle(
+                                                        fontSize: 9,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color: isStepDone
+                                                            ? AppColors.iosGreen
+                                                            : Colors.white
+                                                                .withValues(
+                                                                    alpha:
+                                                                        0.72),
+                                                        letterSpacing: 0.7,
+                                                      ),
+                                                    ),
+                                                  ],
                                                   if (cat != null) ...[
                                                     const SizedBox(height: 2),
                                                     Row(

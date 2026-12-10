@@ -40,6 +40,7 @@ object NotificationScheduler {
         ).apply {
             description = "Scheduled daily summaries for your active habits and pending tasks."
             enableVibration(true)
+            enableLights(true)
         }
 
         val timedTaskChannel = NotificationChannel(
@@ -49,6 +50,7 @@ object NotificationScheduler {
         ).apply {
             description = "Alerts for To-Do tasks that have a specific reminder time set."
             enableVibration(true)
+            enableLights(true)
         }
 
         nm.createNotificationChannels(listOf(dailyChannel, timedTaskChannel))

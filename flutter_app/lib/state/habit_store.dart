@@ -33,7 +33,7 @@ class HabitStore extends ChangeNotifier {
   static const stepTrackerHabitId = 'app_steps_tracker';
   static const stepTrackerPackage = 'com.steptracker.Step_Tracker.steps_tracker';
   static const stepTrackerDownloadUrl =
-      'https://github.com/radhashankar38-ai/Steper/releases/latest/download/Steps-Tracker.apk';
+      'https://github.com/radhashankar38-ai/Steper/releases';
 
   static const List<String> defaultNotificationTimes = [
     '09:00',
@@ -972,6 +972,19 @@ class HabitStore extends ChangeNotifier {
     }
   }
 
+  Future<bool> openNotificationSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      return await _widgetChannel
+              .invokeMethod<bool>('openNotificationSettings') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<bool> sendTestNotification({String kind = 'habits'}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
     try {
@@ -1093,11 +1106,6 @@ class HabitStore extends ChangeNotifier {
     if (dateStr != actualTodayStr) return false;
 
     final habitCompletions = List<String>.from(_completions[habitId] ?? []);
-    final currentStreak = calculateStreak(habitCompletions, habit.createdAt);
-
-    if (currentStreak < 0 && !isDateCompleted(habitCompletions, dateStr)) {
-      return false;
-    }
 
     var mastered = false;
     if (isDateCompleted(habitCompletions, dateStr)) {

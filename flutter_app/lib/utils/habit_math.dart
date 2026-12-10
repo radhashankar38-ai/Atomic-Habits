@@ -10,6 +10,19 @@ String formatDate(DateTime date) {
   return '$y-$m-$d';
 }
 
+String formatCountWithCommas(int value) {
+  final isNeg = value < 0;
+  final digits = value.abs().toString();
+  final buf = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) {
+      buf.write(',');
+    }
+    buf.write(digits[i]);
+  }
+  return isNeg ? '-${buf.toString()}' : buf.toString();
+}
+
 bool isDateCompleted(List<String>? completions, String dateStr) {
   if (completions == null || completions.isEmpty) return false;
   return completions.any((c) {
@@ -27,75 +40,80 @@ DateTime? _parseLocalDateTime(String raw) {
   return parsed.isUtc ? parsed.toLocal() : parsed;
 }
 
+final DateTime _epochUtc = DateTime.utc(1970, 1, 1);
+
+int _dayIndex(int year, int month, int day) {
+  return DateTime.utc(year, month, day).difference(_epochUtc).inDays;
+}
+
+int? _parseCompletionDayIndex(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final hasTzOffset = trimmed.endsWith('Z') ||
+      (trimmed.length > 10 &&
+          (trimmed.indexOf('+', 10) != -1 || trimmed.indexOf('-', 11) != -1));
+  if (hasTzOffset) {
+    final local = _parseLocalDateTime(trimmed);
+    if (local != null) return _dayIndex(local.year, local.month, local.day);
+  }
+  if (trimmed.length >= 10) {
+    final datePart = DateTime.tryParse(trimmed.substring(0, 10));
+    if (datePart != null) {
+      return _dayIndex(datePart.year, datePart.month, datePart.day);
+    }
+  }
+  final parsed = _parseLocalDateTime(trimmed);
+  if (parsed == null) return null;
+  return _dayIndex(parsed.year, parsed.month, parsed.day);
+}
+
 int calculateStreak(
   List<String>? completions,
   String? createdAt, {
   DateTime? nowOverride,
 }) {
-  if (completions == null) return 0;
-
-  final today = nowOverride ?? DateTime.now();
-  final todayStart = DateTime(today.year, today.month, today.day);
-  final todayStr = formatDate(todayStart);
-  final yesterday = DateTime(today.year, today.month, today.day - 1);
-  final yesterdayStr = formatDate(yesterday);
-
-  final todayCompleted = isDateCompleted(completions, todayStr);
-  final yesterdayCompleted = isDateCompleted(completions, yesterdayStr);
-
-  if (todayCompleted || yesterdayCompleted) {
-    var count = 0;
-    var checkDate = todayCompleted ? todayStart : yesterday;
-    while (isDateCompleted(completions, formatDate(checkDate))) {
-      count++;
-      checkDate = DateTime(checkDate.year, checkDate.month, checkDate.day - 1);
-      if (count > 1000) break;
-    }
-    return ((count * count) / 2).ceil();
-  } else {
-    var count = 0;
-    var checkDate = yesterday;
-    DateTime? startLimit;
-    if (createdAt != null && createdAt.isNotEmpty) {
-      final parsed = _parseLocalDateTime(createdAt);
-      if (parsed != null) {
-        startLimit = DateTime(parsed.year, parsed.month, parsed.day);
-      }
-    }
-
-    while (!isDateCompleted(completions, formatDate(checkDate))) {
-      if (startLimit != null && checkDate.isBefore(startLimit)) break;
-      count++;
-      checkDate = DateTime(checkDate.year, checkDate.month, checkDate.day - 1);
-      if (count > 1000) break;
-    }
-
-    if (count == 0 || count > 10) return 0;
-    return -((count * (count + 1)) ~/ 2);
-  }
+  final streakDays = getStreakCount(completions, nowOverride: nowOverride);
+  if (streakDays <= 0) return 0;
+  return ((streakDays * streakDays) / 2).ceil();
 }
 
 int getStreakCount(List<String>? completions, {DateTime? nowOverride}) {
   if (completions == null || completions.isEmpty) return 0;
   final today = nowOverride ?? DateTime.now();
-  final todayStart = DateTime(today.year, today.month, today.day);
-  final todayStr = formatDate(todayStart);
-  final yesterday = DateTime(today.year, today.month, today.day - 1);
-  final yesterdayStr = formatDate(yesterday);
+  final todayIndex = _dayIndex(today.year, today.month, today.day);
 
-  final todayCompleted = isDateCompleted(completions, todayStr);
-  final yesterdayCompleted = isDateCompleted(completions, yesterdayStr);
-
-  if (!todayCompleted && !yesterdayCompleted) return 0;
-
-  var count = 0;
-  var checkDate = todayCompleted ? todayStart : yesterday;
-  while (isDateCompleted(completions, formatDate(checkDate))) {
-    count++;
-    checkDate = DateTime(checkDate.year, checkDate.month, checkDate.day - 1);
-    if (count > 2000) break;
+  final daySet = <int>{};
+  for (final raw in completions) {
+    final idx = _parseCompletionDayIndex(raw);
+    if (idx != null && idx <= todayIndex) {
+      daySet.add(idx);
+    }
   }
-  return count;
+  if (daySet.isEmpty) return 0;
+
+  final sortedDays = daySet.toList()..sort();
+  var streak = 0;
+  int? prevDay;
+  for (final day in sortedDays) {
+    if (prevDay != null) {
+      final missedDays = day - prevDay - 1;
+      if (missedDays > 0) {
+        streak = math.max(0, streak - missedDays);
+      }
+    }
+    streak += 1;
+    prevDay = day;
+  }
+
+  if (prevDay != null) {
+    // Each missed day before today subtracts 1 from the streak (clamped at 0).
+    // Today itself is not penalized while still in progress.
+    final trailingMissed = (todayIndex - 1) - prevDay;
+    if (trailingMissed > 0) {
+      streak = math.max(0, streak - trailingMissed);
+    }
+  }
+  return streak;
 }
 
 const List<String> _weekdayInitials = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];

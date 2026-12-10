@@ -47,6 +47,13 @@ class NotificationReceiver : BroadcastReceiver() {
         private const val TIMED_NOTIF_BASE = 3100
 
         fun canPostNotifications(context: Context): Boolean {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+                nm != null &&
+                !nm.areNotificationsEnabled()
+            ) {
+                return false
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 return context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
                     PackageManager.PERMISSION_GRANTED
@@ -54,43 +61,58 @@ class NotificationReceiver : BroadcastReceiver() {
             return true
         }
 
-        fun sendTestNotifications(context: Context) {
+        fun sendTestNotifications(context: Context, kind: String = "habits"): Boolean {
             val appCtx = context.applicationContext
             NotificationScheduler.ensureChannels(appCtx)
-            if (!canPostNotifications(appCtx)) return
+            if (!canPostNotifications(appCtx)) return false
             val config = WidgetStore.loadNotificationConfig(appCtx)
             val firstTime = config.times.firstOrNull() ?: "09:00"
-            dispatchDailyDigest(appCtx, slotIndex = 0, slotTime = firstTime, isPreview = true)
+            val postedDigest = dispatchDailyDigest(
+                appCtx,
+                slotIndex = 0,
+                slotTime = firstTime,
+                isPreview = true,
+                previewKind = kind
+            )
 
             val timedTodo = WidgetStore.loadTodos(appCtx)
                 .firstOrNull { !it.completed && !it.reminderTime.isNullOrBlank() }
+            var postedTimed = false
             if (timedTodo != null) {
-                dispatchTimedTaskReminder(
+                postedTimed = dispatchTimedTaskReminder(
                     appCtx,
                     timedTodo.id,
                     timedTodo.text,
-                    timedTodo.reminderTime
+                    timedTodo.reminderTime,
+                    isPreview = true
                 )
             }
+            return postedDigest || postedTimed
         }
 
         fun dispatchDailyDigest(
             context: Context,
             slotIndex: Int,
             slotTime: String?,
-            isPreview: Boolean
-        ) {
+            isPreview: Boolean,
+            previewKind: String = "habits"
+        ): Boolean {
             NotificationScheduler.ensureChannels(context)
-            if (!canPostNotifications(context)) return
+            if (!canPostNotifications(context)) return false
 
             val config = WidgetStore.loadNotificationConfig(context)
-            if (!config.enabled && !isPreview) return
+            if (!config.enabled && !isPreview) return false
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
+                ?: return false
             val formattedTime = WidgetStore.formatTimeLabel(slotTime)
+            val sendHabits = config.notifyHabits ||
+                (isPreview && !config.notifyTodos && previewKind != "todos")
+            val sendTodos = config.notifyTodos ||
+                (isPreview && !config.notifyHabits && previewKind == "todos")
+            var postedAny = false
 
-            if (config.notifyHabits) {
+            if (sendHabits) {
                 val habits = WidgetStore.loadActiveHabits(context)
                 val pendingHabits = habits.filter { !it.doneToday }
                 if (pendingHabits.isNotEmpty() || isPreview) {
@@ -117,21 +139,25 @@ class NotificationReceiver : BroadcastReceiver() {
                         requestCode = HABITS_NOTIF_BASE + slotIndex,
                         tab = "home"
                     )
-                    nm.notify(
-                        HABITS_NOTIF_BASE + slotIndex,
-                        buildNotification(
-                            context = context,
-                            channelId = NotificationScheduler.CHANNEL_DAILY_CHECKIN,
-                            title = title,
-                            body = body,
-                            accentColor = 0xFF0A84FF.toInt(),
-                            contentIntent = openHomePi
+                    try {
+                        nm.notify(
+                            HABITS_NOTIF_BASE + slotIndex,
+                            buildNotification(
+                                context = context,
+                                channelId = NotificationScheduler.CHANNEL_DAILY_CHECKIN,
+                                title = title,
+                                body = body,
+                                accentColor = 0xFF0A84FF.toInt(),
+                                contentIntent = openHomePi
+                            )
                         )
-                    )
+                        postedAny = true
+                    } catch (_: Exception) {
+                    }
                 }
             }
 
-            if (config.notifyTodos) {
+            if (sendTodos) {
                 val pendingTodos = WidgetStore.loadTodos(context).filter { !it.completed }
                 if (pendingTodos.isNotEmpty() || isPreview) {
                     val title = buildString {
@@ -154,37 +180,43 @@ class NotificationReceiver : BroadcastReceiver() {
                         requestCode = TODOS_NOTIF_BASE + slotIndex,
                         tab = "todo"
                     )
-                    nm.notify(
-                        TODOS_NOTIF_BASE + slotIndex,
-                        buildNotification(
-                            context = context,
-                            channelId = NotificationScheduler.CHANNEL_DAILY_CHECKIN,
-                            title = title,
-                            body = body,
-                            accentColor = 0xFF34C759.toInt(),
-                            contentIntent = openTodoPi
+                    try {
+                        nm.notify(
+                            TODOS_NOTIF_BASE + slotIndex,
+                            buildNotification(
+                                context = context,
+                                channelId = NotificationScheduler.CHANNEL_DAILY_CHECKIN,
+                                title = title,
+                                body = body,
+                                accentColor = 0xFF34C759.toInt(),
+                                contentIntent = openTodoPi
+                            )
                         )
-                    )
+                        postedAny = true
+                    } catch (_: Exception) {
+                    }
                 }
             }
+            return postedAny
         }
 
         fun dispatchTimedTaskReminder(
             context: Context,
             todoId: String,
             fallbackText: String,
-            fallbackTime: String?
-        ) {
+            fallbackTime: String?,
+            isPreview: Boolean = false
+        ): Boolean {
             NotificationScheduler.ensureChannels(context)
-            if (!canPostNotifications(context)) return
+            if (!canPostNotifications(context)) return false
 
             val config = WidgetStore.loadNotificationConfig(context)
-            if (!config.enabled) return
+            if (!config.enabled && !isPreview) return false
 
             val liveTodo = WidgetStore.loadTodos(context).firstOrNull { it.id == todoId }
-            if (liveTodo != null && liveTodo.completed) return
+            if (liveTodo != null && liveTodo.completed) return false
             val text = liveTodo?.text ?: fallbackText
-            if (text.isBlank()) return
+            if (text.isBlank()) return false
             val timeLabel = WidgetStore.formatTimeLabel(liveTodo?.reminderTime ?: fallbackTime)
 
             val title = buildString {
@@ -211,7 +243,7 @@ class NotificationReceiver : BroadcastReceiver() {
             )
 
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                ?: return
+                ?: return false
             val notif = buildNotification(
                 context = context,
                 channelId = NotificationScheduler.CHANNEL_TASK_TIMED,
@@ -221,7 +253,12 @@ class NotificationReceiver : BroadcastReceiver() {
                 contentIntent = openTodoPi,
                 doneActionPendingIntent = donePi
             )
-            nm.notify(timedNotificationId(todoId), notif)
+            return try {
+                nm.notify(timedNotificationId(todoId), notif)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
 
         private fun timedNotificationId(todoId: String): Int =
@@ -251,6 +288,10 @@ class NotificationReceiver : BroadcastReceiver() {
                 .setContentIntent(contentIntent)
                 .setWhen(System.currentTimeMillis())
                 .setShowWhen(true)
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                builder.setPriority(Notification.PRIORITY_HIGH)
+                    .setDefaults(Notification.DEFAULT_ALL)
+            }
 
             if (doneActionPendingIntent != null) {
                 builder.addAction(

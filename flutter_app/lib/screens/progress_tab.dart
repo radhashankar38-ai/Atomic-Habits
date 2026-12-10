@@ -296,6 +296,9 @@ class ProgressTab extends StatelessWidget {
                       completions: store.completions[habit.id] ?? const [],
                       allCompletions: store.completions,
                       todayStr: todayStr,
+                      isStepTrackerSynced:
+                          habit.id == HabitStore.stepTrackerHabitId &&
+                              store.isStepTrackerConnected,
                       onToggle: () => onToggleHabit(habit),
                       onUndo: () => onRequestUndo(habit),
                       onOpenDetails: () => onOpenHabitDetail(habit),
@@ -315,6 +318,7 @@ class _HabitProgressCard extends StatelessWidget {
   final List<String> completions;
   final Map<String, List<String>> allCompletions;
   final String todayStr;
+  final bool isStepTrackerSynced;
   final VoidCallback onToggle;
   final VoidCallback onUndo;
   final VoidCallback onOpenDetails;
@@ -324,6 +328,7 @@ class _HabitProgressCard extends StatelessWidget {
     required this.completions,
     required this.allCompletions,
     required this.todayStr,
+    this.isStepTrackerSynced = false,
     required this.onToggle,
     required this.onUndo,
     required this.onOpenDetails,
@@ -334,12 +339,13 @@ class _HabitProgressCard extends StatelessWidget {
     final cObj = findHabitColor(habit.color);
     final isDoneToday = isDateCompleted(completions, todayStr);
     final streakDays = getStreakCount(completions);
-    final progressPercent = habit.targetDays > 0
+    final rawPercent = habit.targetDays > 0
         ? ((completions.length / habit.targetDays) * 100).round()
         : 0;
+    final progressPercent =
+        habit.id == HabitStore.stepTrackerHabitId ? rawPercent.clamp(0, 100) : rawPercent;
     final daysRemaining = math.max(0, habit.targetDays - completions.length);
     final currentStreakScore = calculateStreak(completions, habit.createdAt);
-    final isLocked = currentStreakScore < 0 && !isDoneToday;
     final cat = (habit.category != null && habit.category != 'other')
         ? findHabitCategory(habit.category)
         : null;
@@ -354,10 +360,8 @@ class _HabitProgressCard extends StatelessWidget {
           children: [
             _HabitCheckButton(
               isDoneToday: isDoneToday,
-              isLocked: isLocked,
               color: cObj.color,
               onTap: () {
-                if (isLocked) return;
                 if (isDoneToday) {
                   onUndo();
                 } else {
@@ -408,7 +412,7 @@ class _HabitProgressCard extends StatelessWidget {
                       ),
                     ],
                   ),
-                  if (cat != null || streakDays > 0) ...[
+                  if (cat != null || streakDays > 0 || isStepTrackerSynced) ...[
                     const SizedBox(height: 6),
                     Wrap(
                       spacing: 8,
@@ -443,6 +447,41 @@ class _HabitProgressCard extends StatelessWidget {
                                     fontSize: 8,
                                     fontWeight: FontWeight.w700,
                                     color: AppColors.zinc500,
+                                    letterSpacing: 1.2,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        if (isStepTrackerSynced)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.iosGreen.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color:
+                                    AppColors.iosGreen.withValues(alpha: 0.35),
+                              ),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  LucideIcons.refreshCw,
+                                  size: 8,
+                                  color: AppColors.iosGreen,
+                                ),
+                                SizedBox(width: 4),
+                                Text(
+                                  'AUTO SYNC',
+                                  style: TextStyle(
+                                    fontSize: 8,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppColors.iosGreen,
                                     letterSpacing: 1.2,
                                   ),
                                 ),
@@ -702,13 +741,11 @@ class _HabitProgressCard extends StatelessWidget {
 
 class _HabitCheckButton extends StatelessWidget {
   final bool isDoneToday;
-  final bool isLocked;
   final Color color;
   final VoidCallback onTap;
 
   const _HabitCheckButton({
     required this.isDoneToday,
-    required this.isLocked,
     required this.color,
     required this.onTap,
   });
@@ -716,56 +753,40 @@ class _HabitCheckButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BounceTap(
-      scaleDown: isLocked ? 1.0 : 0.9,
-      onTap: isLocked ? null : onTap,
-      child: Opacity(
-        opacity: isLocked ? 0.5 : 1.0,
-        child: AnimatedContainer(
-          duration: AppMotion.medium,
-          curve: AppMotion.smoothOut,
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(16),
-            color: isDoneToday
-                ? color
-                : isLocked
-                    ? AppColors.zinc900.withValues(alpha: 0.3)
-                    : AppColors.zinc900.withValues(alpha: 0.5),
-            border: Border.all(
-              color: isDoneToday
-                  ? color
-                  : isLocked
-                      ? AppColors.zinc800.withValues(alpha: 0.5)
-                      : AppColors.zinc800,
-              width: 2,
-            ),
+      scaleDown: 0.9,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: AppMotion.medium,
+        curve: AppMotion.smoothOut,
+        width: 48,
+        height: 48,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          color: isDoneToday
+              ? color
+              : AppColors.zinc900.withValues(alpha: 0.5),
+          border: Border.all(
+            color: isDoneToday ? color : AppColors.zinc800,
+            width: 2,
           ),
-          child: Center(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 220),
-              switchInCurve: Curves.easeOutBack,
-              switchOutCurve: Curves.easeIn,
-              transitionBuilder: (child, anim) => FadeTransition(
-                opacity: anim,
-                child: ScaleTransition(scale: anim, child: child),
-              ),
-              child: isDoneToday
-                  ? const Icon(
-                      Icons.check_rounded,
-                      key: ValueKey('done'),
-                      size: 30,
-                      color: Colors.black,
-                    )
-                  : isLocked
-                      ? const Icon(
-                          LucideIcons.lock,
-                          key: ValueKey('locked'),
-                          size: 20,
-                          color: AppColors.zinc600,
-                        )
-                      : const SizedBox.shrink(key: ValueKey('empty')),
+        ),
+        child: Center(
+          child: AnimatedSwitcher(
+            duration: const Duration(milliseconds: 220),
+            switchInCurve: Curves.easeOutBack,
+            switchOutCurve: Curves.easeIn,
+            transitionBuilder: (child, anim) => FadeTransition(
+              opacity: anim,
+              child: ScaleTransition(scale: anim, child: child),
             ),
+            child: isDoneToday
+                ? const Icon(
+                    Icons.check_rounded,
+                    key: ValueKey('done'),
+                    size: 30,
+                    color: Colors.black,
+                  )
+                : const SizedBox.shrink(key: ValueKey('empty')),
           ),
         ),
       ),
